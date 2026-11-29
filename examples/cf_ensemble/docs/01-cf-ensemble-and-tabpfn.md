@@ -40,7 +40,15 @@ The analogy is direct. In a recommender, users rate items and most ratings are m
 
 The data is a matrix $R$ of size $m \times n$: entry $r_{ui}$ is the probability that base classifier $u$ assigns to class 1 for instance $i$. Every base classifier has predicted on every instance, the test instances included, so $R$ is complete. What is missing are the labels of the test instances. Write $\mathcal{L}$ for the set of labeled instances and $\mathcal{U}$ for the test instances.
 
-CF-ensemble learns a vector $x_u$ of length $k$ for each classifier, the columns of a $k \times m$ matrix $X$, and a vector $y_i$ of length $k$ for each instance, the columns of a $k \times n$ matrix $Y$. Here $k$ is a small number chosen in advance, the latent dimension. It approximates every entry by a dot product, $\hat{r}_{ui} = x_u^\top y_i$, and minimizes
+CF-ensemble learns a vector $x_u$ of length $k$ for each classifier, the columns of a $k \times m$ matrix $X$, and a vector $y_i$ of length $k$ for each instance, the columns of a $k \times n$ matrix $Y$. Here $k$ is a small number chosen in advance, the latent dimension. In its general form, CF-ensemble approximates every entry by a learned function of the two vectors,
+
+$$
+\hat{r}_{ui} = f_\phi(x_u, y_i),
+$$
+
+where $f_\phi$, with parameters $\phi$, maps a classifier vector and an instance vector to that classifier's predicted probability for that instance. Nothing requires $f_\phi$ to be bilinear: it can be a small neural network that reads both vectors, as in neural collaborative filtering, and so represent interactions between classifiers and instances that no low-rank linear structure captures.
+
+The version implemented and benchmarked so far uses the simplest choice, the dot product $f(x_u, y_i) = x_u^\top y_i$, which makes the reconstruction bilinear. Its logistic-link variant, $\sigma(x_u^\top y_i + b_u + b_i)$, where $\sigma$ is the logistic sigmoid and $b_u$ and $b_i$ are a bias for classifier $u$ and one for instance $i$, is the same dot product passed through a fixed nonlinearity. This page writes the objective with the dot product, because the structure shows most plainly there and its fold-in has a closed form (section 7.1), and it says where a learned $f_\phi$ would change a conclusion. With the dot product, CF-ensemble minimizes
 
 $$
 \rho \sum_{u, i} c_{ui} \left( r_{ui} - x_u^\top y_i \right)^2 + (1 - \rho) \sum_{i \in \mathcal{L}} \mathrm{CE}\left( \mathrm{label}_i, g_\theta(\hat{r}_{\cdot i}) \right) + \lambda \left( \lVert X \rVert^2 + \lVert Y \rVert^2 \right).
@@ -52,7 +60,7 @@ $$
 
 The factors are fitted by alternating least squares or by gradient descent, separately for every dataset. A test instance's prediction is $g_\theta$ applied to its reconstructed column.
 
-This is the objective in its simplest form, and sections 2 to 6 use it because it shows the structure most plainly. The version CF-ensemble's benchmark has confirmed differs in three ways, described in section 7.2: it reconstructs through a logistic link with a bias for every classifier and every instance, it sets $\rho = 1$ so that the labels enter only through the confidence weights $c_{ui}$, and it combines the reconstructed predictions by greedy ensemble selection instead of a logistic regression.
+This is the objective in its simplest form, and sections 2 to 6 use it for that reason. The version CF-ensemble's benchmark has confirmed differs in three ways, described in section 7.2: it reconstructs through a logistic link with a bias for every classifier and every instance, it sets $\rho = 1$ so that the labels enter only through the confidence weights $c_{ui}$, and it combines the reconstructed predictions by greedy ensemble selection instead of a logistic regression.
 
 ### Why it is transductive
 
@@ -79,9 +87,9 @@ Transpose $R$ and add the labels as a last column, and the result is exactly the
 | a row of the table | an instance | a data point, a row |
 | a feature column | one base classifier's predictions | one feature |
 | masked entries | test labels, stored as NaN | target labels, entered as 0, "unknown" |
-| how information crosses the grid | dot products between classifier vectors and instance vectors | two attention steps, across each row and down each column |
+| how information crosses the grid | a learned function of a classifier vector and an instance vector, so far a dot product | two attention steps, across each row and down each column |
 | what is fitted to this dataset | all the vectors $X$ and $Y$, and the aggregator $g_\theta$ | nothing: one forward pass |
-| where the assumptions come from | the form of the model: low rank $k$, the penalty $\lambda$ | the synthetic datasets it was pretrained on |
+| where the assumptions come from | the form of the model: the reconstruction function (so far a dot product), the latent dimension $k$, the penalty $\lambda$ | the synthetic datasets it was pretrained on |
 | test instances during the computation | present, in the reconstruction | absent: they are never sources |
 
 There is even a loose likeness in how both cross the grid. Alternating least squares alternates between updating the classifier vectors with the instance vectors fixed and the reverse; the transformer alternates between mixing across a row and mixing down a column. The difference is that ALS alternates steps of an optimization run on each dataset, while the transformer's steps are a fixed forward pass whose weights were learned once, across many datasets.
@@ -96,13 +104,15 @@ There is even a loose likeness in how both cross the grid. Alternating least squ
 
 In CF-ensemble an instance's vector is a parameter: it is whatever the optimization settled on, and only instances present during the optimization have one. In nanoTabPFN an instance's representation is **computed**: the same network, with the same weights, maps any row's entries and the context to a vector. A new row is handled exactly like the rows it was pretrained on, so the cold start does not arise. In the language of latent-variable models, CF-ensemble does per-instance inference by optimization, and nanoTabPFN does **amortized** inference: the work of inferring a representation was done once, during pretraining, and is reused for every row.
 
-### Dot products versus a deep network
+### A reconstruction function fitted to one table versus a network fitted to many
 
-CF-ensemble's reconstruction is bilinear: every cell is a dot product of two vectors, and the aggregator is a logistic regression on the result. The model can only express interactions between classifiers and instances that a low-rank, linear structure captures. Its learned reliability weights $c_{ui}$, which can come from a gradient-boosted model, add some nonlinearity, but only in how much each cell is trusted. nanoTabPFN's attention and MLP layers can represent nonlinear relations between features and between rows, and what they represent is shaped by the prior. At equal information, the transformer can express far more.
+As implemented so far, CF-ensemble's reconstruction is bilinear: every cell is a dot product of two vectors, and the aggregator is a logistic regression on the result, or ensemble selection. That version can only express interactions between classifiers and instances that a low-rank, linear structure captures. Its learned reliability weights $c_{ui}$, which can come from a gradient-boosted model, add some nonlinearity, but only in how much each cell is trusted. nanoTabPFN's attention and MLP layers can represent nonlinear relations between features and between rows, and what they represent is shaped by the prior.
+
+The bilinear form is a choice, not a limit of the method. With a learned reconstruction function $f_\phi(x_u, y_i)$, CF-ensemble can express nonlinear interactions too, and the difference from the in-context learner moves from what each can express to where each learns it. CF-ensemble fits $f_\phi$ to the cells of one table: on the protein homology benchmark that is 11 classifiers by about 73,000 instances, about 800,000 cells, enough to support a modest network, but only 11 points on the classifier side. nanoTabPFN's network was fitted once across many synthetic tables, and applies what it learned there to a table it has never seen. A flexible $f_\phi$ also brings a risk the dot product does not have: it can fit the noise in the predictions rather than the structure, so the latent dimension and the penalty matter more, and that is a question to measure.
 
 ### Optimization per dataset versus a forward pass
 
-CF-ensemble fits from scratch on every dataset, so its only prior knowledge is in the form of the model: low rank and small vectors. nanoTabPFN fits nothing at prediction time. Its prior knowledge is everything it learned from its synthetic datasets, which can be far richer than a rank constraint, and which is only as good as the match between those datasets and the real one. This lab's [pretraining measurements](../../../notebooks/pfn_pretraining/docs/results/01-pretraining-from-scratch.md) show how much the prior decides: on curved boundaries, changing the prior moved accuracy about three times as much as making the model larger.
+CF-ensemble fits from scratch on every dataset, so its only prior knowledge is in the form of the model: the reconstruction function, so far a dot product of low rank, and small vectors. nanoTabPFN fits nothing at prediction time. Its prior knowledge is everything it learned from its synthetic datasets, which can be far richer than a rank constraint, and which is only as good as the match between those datasets and the real one. This lab's [pretraining measurements](../../../notebooks/pfn_pretraining/docs/results/01-pretraining-from-scratch.md) show how much the prior decides: on curved boundaries, changing the prior moved accuracy about three times as much as making the model larger.
 
 ---
 
@@ -148,9 +158,10 @@ Neither is better in general. CF-ensemble's experience suggests transduction pay
 
 **What has been measured.** CF-ensemble's realistic benchmark scores combiners on two real, highly imbalanced datasets: protein homology from KDD Cup 2004, about 0.9% positive, and COFFIN splice sites, about 0.35% positive. The endpoint is PR-AUC, the area under the precision-recall curve, which suits rare positives. The comparison is against the combiners a practitioner would otherwise use: the plain average, the best single model, stacking and greedy ensemble selection. Under a rule fixed in advance and on fresh seeds, the confirmed two-stage method beat ensemble selection on the raw predictions on both datasets, by small margins: +0.003 PR-AUC on protein homology and +0.005 on COFFIN ([round 4](https://github.com/pleiadian53/cf-ensemble/blob/main/examples/real_world/docs/results/round-04-confirmation.md)). Every variant that let the labels steer the factorization lost to it. The [ledger's front page](https://github.com/pleiadian53/cf-ensemble/blob/main/examples/real_world/docs/results/index.md) lists every round and the limits that travel with the result.
 
-**What to expect against an in-context learner.** As it is, CF-ensemble seems unlikely to beat a pretrained tabular transformer used as the meta-learner on the same table: dot products between fitted vectors and a simple combiner are a much smaller family than what attention layers trained on many datasets can express. That is an expectation, not a measurement, and the comparison points at concrete ways CF-ensemble could grow, each worth testing rather than assuming:
+**What to expect against an in-context learner.** As implemented so far, CF-ensemble seems unlikely to beat a pretrained tabular transformer used as the meta-learner on the same table: dot products between fitted vectors and a simple combiner are a much smaller family than what attention layers trained on many datasets can express. That is an expectation, not a measurement, and the comparison points at concrete ways CF-ensemble could grow, each worth testing rather than assuming:
 
-- **Computed instance vectors.** Replace the free vector $y_i$ with a function of the instance's predictions, $y_i = f(r_{\cdot i})$, a small network shared by all instances, the way autoencoder-based collaborative filtering does. This removes the cold start, so the inductive formulation becomes viable, and it adds the nonlinearity that the dot product lacks, while keeping the reconstruction term that lets test instances shape the fit.
+- **A learned reconstruction function.** Replace the dot product by the general form, $\hat{r}_{ui} = f_\phi(x_u, y_i)$, for example a small network that reads both vectors, as neural collaborative filtering does. This is the most direct way to give the factorization itself the nonlinearity that the dot product lacks. Fold-in then has no closed form, but it remains a small problem in $k$ numbers per instance, solved by a few gradient or Newton steps and differentiated at the solution, as the logistic link's fold-in already is (section 7.4). Unlike the dot product's, that problem need not be convex, so it can have more than one solution.
+- **Computed instance vectors.** Replace the free vector $y_i$ with a function of the instance's predictions, $y_i = h_\psi(r_{\cdot i})$, a small network with parameters $\psi$ shared by all instances, the way autoencoder-based collaborative filtering does. This removes the cold start, so the inductive formulation becomes viable, and it adds nonlinearity on the instance side, while keeping the reconstruction term that lets test instances shape the fit. Combined with a learned $f_\phi$, CF-ensemble becomes an autoencoder over each instance's column of predictions, with a decoder conditioned on the classifier vectors.
 - **A nonlinear aggregator.** Replace the logistic regression $g_\theta$ by a model that can capture interactions between classifiers.
 - **TabPFN as a baseline on the transposed table.** Feeding TabPFN the table of section 3, with the labeled instances as context, gives a training-free, inductive stacking baseline to measure CF-ensemble against on the same data. It is the next arm of CF-ensemble's benchmark. It reads two versions of the table: the raw predictions $R$, and the reconstruction $\hat{R}$. COFFIN has about 300,000 instances, so there the context is subsampled, with every positive instance kept and the context size stated with the result. Since TabPFN as used here does not see the test instances' predictions, CF-ensemble is reported both ways, transductively as designed and inductively, so that one of the two comparisons is made on equal terms.
 - **What CF-ensemble keeps.** Interpretable vectors for every classifier; a cost per iteration that grows in proportion to the number of cells of $R$, where attention over rows grows with the number of rows times the number of context rows, and with the square of all rows in the transductive form; and a design that uses every test instance by construction.
@@ -171,6 +182,8 @@ Two words are used throughout:
 ### 7.1 Fold-in: an instance's vector from its predictions alone
 
 ![One test instance, i7, as a small regression problem: four rows, one per classifier, each with the classifier's fixed vector, its prediction for i7 and a confidence weight; the two numbers of y_i are found by weighted ridge regression, with the closed-form solution shown](figures/fig5_fold_in.svg)
+
+This section uses the dot product, the reconstruction implemented so far; with a learned reconstruction function the same problem has no closed form, as noted in section 6.
 
 **The problem.** Hold the classifier vectors $X$ fixed and look at one instance $i$ whose label is not used. Of the whole objective, only the terms that contain $y_i$ matter for choosing $y_i$: its $m$ reconstruction terms and its penalty,
 
@@ -314,7 +327,7 @@ def episode_loss(X, Y, xl, bl, R, labels, lab_idx, test_idx, frac=0.2, rho=0.5, 
 
 ### 7.5 A limit every option shares
 
-Fold-in is linear in the predictions when the weights do not depend on them. With uniform weights, a test instance's reconstructed column is
+This limit belongs to the dot-product reconstruction that has been implemented, not to CF-ensemble in general. With the dot product, fold-in is linear in the predictions when the weights do not depend on them. With uniform weights, a test instance's reconstructed column is
 
 $$
 \hat{r}_i = X^\top y_i = X^\top \left( X X^\top + \tfrac{\lambda}{\rho} I \right)^{-1} X r_i = P r_i ,
@@ -327,9 +340,10 @@ So whichever way the labels enter, the factorization can only beat stacking thro
 - **weights that depend on the predictions**, such as the learned reliability model, whose inputs include $r_{ui}$, which make $C_i$, and so the map, different for every instance. Per-classifier weights, $c_{ui} = q_u$ for every instance, do not: $C_i$ is then the same matrix for all instances and the map stays linear;
 - **the logit link**, which makes the fold-in nonlinear;
 - **a nonlinear read-out**;
+- **a learned reconstruction function** $f_\phi$ in place of the dot product, which makes both the fold-in and the reconstructed column nonlinear in $r_i$;
 - **transduction**, which does not change the form of the map but chooses $P$ using the unlabeled instances.
 
-This sharpens what to expect from the options: they decide how well the label signal is used, while these four decide how much there is to gain over stacking at all.
+This sharpens what to expect from the options: they decide how well the label signal is used, while these five decide how much there is to gain over stacking at all. The logistic link is already in the confirmed method; a learned reconstruction function is the general form of the method and has not been built yet.
 
 It also suggests a reading of the poor inductive number in cf-ensemble's experiments. A fold-in with a matched read-out is a shrunk linear stacker, so it should land near stacking, not below simple averaging. The low number more likely measures a mismatch than a limit of induction: the read-out trained on vectors fitted one way and applied to vectors fitted another, the fold-in's uniform weights against the training weights, and the non-convergence that experiment reports. Rerunning it matched, with the training weights in the fold-in and a read-out trained on label-blind vectors, would tell; the inductive arms of section 7.6 are that rerun.
 

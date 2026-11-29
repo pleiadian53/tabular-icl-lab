@@ -28,6 +28,8 @@ the size of the prediction's error relative to the size of the pair's measured c
 
 Each row is one gene in one pair, about 1,800 rows from the 91 training pairs. The label is that gene's measured residual. The seven features say how the two singles moved the gene (the larger effect first, then the smaller, so that naming order does not matter), how precisely each of those effects was measured (its standard error), the gene's mean and spread in control cells, and whether the gene is one of the two perturbed genes itself. Nothing in a row names the gene or the pair, so a model can learn a general rule for how two effects combine, such as "when both singles push a gene strongly the same way, the pair pushes it less than the sum", but nothing specific to particular genes.
 
+Every row, with its features, its label and the columns that show where the label comes from, is in [the residual table](data/README.md).
+
 ## What was compared
 
 | Arm | What it predicts |

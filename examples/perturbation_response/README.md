@@ -8,7 +8,7 @@
 
 ## Results
 
-Every round has its own page in the [results ledger](docs/results/index.md), which also holds the standing verdict, the rules every round follows and the settings they share. The short version:
+Every round has its own page in the [results ledger](docs/results/index.md), which also holds the standing verdict, the rules every round follows and the settings they share. The exact table the learners are given, one row per gene of each pair with its features and its label, is exported as [the residual table](docs/results/data/README.md). The short version:
 
 | Round | Question | Answer | Page |
 |---|---|---|---|
